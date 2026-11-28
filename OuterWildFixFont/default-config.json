@@ -19,6 +19,18 @@
       "min": 10,
       "max": 20,
       "value": 20
+    },
+    "ShipUiPerformanceFix": {
+      "title": "飞船 UI 性能修复",
+      "tooltip": "开启时按场景和 UI 事件刷新。关闭时恢复 3.0.0 的每秒全局扫描和逐帧检查，用于性能对照。",
+      "type": "toggle",
+      "value": true
+    },
+    "PerformanceDiagnostics": {
+      "title": "性能诊断",
+      "tooltip": "每 10 秒将帧时间和字体活动汇总写入 OWML 日志，用于排查卡顿。",
+      "type": "toggle",
+      "value": false
     }
   }
 }
