@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections.Generic;
 using OWML.Common;
@@ -14,6 +14,7 @@ namespace OuterWildFixFont
         private static Font _translateFont;
         private static Font _translateFontDynamic;
         private static byte[] _fontContainer;
+        private static string _fontBundlePath;
         private static FontPerformanceDiagnostics _performanceDiagnostics;
         private bool _useShipUiPerformanceFix = true;
         private bool _started;
@@ -128,6 +129,7 @@ namespace OuterWildFixFont
         {
             SceneManager.sceneLoaded -= OnSceneLoaded;
             SetPerformanceDiagnostics(false);
+            DeleteFontBundleFile();
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -181,6 +183,9 @@ namespace OuterWildFixFont
 
         public override void Configure(IModConfig config)
         {
+            var previousDiagnostics = _performanceDiagnostics;
+            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.Configure);
+            previousDiagnostics?.RecordConfigure();
             _shipLogFontSize = Mathf.Clamp(config.GetSettingsValue<int>("ShipLogFontSize"), 10, 20);
             bool useFix = !config.Settings.ContainsKey("ShipUiPerformanceFix") || config.GetSettingsValue<bool>("ShipUiPerformanceFix");
             bool modeChanged = _useShipUiPerformanceFix != useFix;
@@ -192,6 +197,7 @@ namespace OuterWildFixFont
                 _shipTexts.Clear();
             }
             SetPerformanceDiagnostics(config.GetSettingsValue<bool>("PerformanceDiagnostics"));
+            if (_performanceDiagnostics != previousDiagnostics) _performanceDiagnostics?.RecordConfigure();
             if (modeChanged && _started && useFix && IsChinese) RefreshShipDisplayFonts();
         }
 
@@ -207,7 +213,7 @@ namespace OuterWildFixFont
             else
             {
                 Font.textureRebuilt -= OnFontTextureRebuilt;
-                _performanceDiagnostics.Report();
+                _performanceDiagnostics.Stop();
                 _performanceDiagnostics = null;
             }
         }
@@ -232,9 +238,10 @@ namespace OuterWildFixFont
                     throw new FileNotFoundException("Font file was not found.", path);
 
                 var data = RuntimeFontData.BuildBundle(File.ReadAllBytes(path));
+                _fontContainer = data;
+                PrepareFontBundleFile(data);
                 _translateFont = LoadFileFont(data);
                 _translateFontDynamic = LoadFileFont(data);
-                _fontContainer = data;
                 return true;
             }
             catch (Exception exception)
@@ -242,19 +249,76 @@ namespace OuterWildFixFont
                 if (_translateFont) Destroy(_translateFont);
                 if (_translateFontDynamic) Destroy(_translateFontDynamic);
                 _translateFont = _translateFontDynamic = null;
+                DeleteFontBundleFile();
                 ModHelper.Console.WriteLine($"Failed to load font '{path}': {exception.Message}", MessageType.Error);
                 return false;
             }
         }
 
+        private void PrepareFontBundleFile(byte[] data)
+        {
+            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleWrite);
+            try
+            {
+                _fontBundlePath = Path.Combine(Application.temporaryCachePath, $"OuterWildFixFont-{Guid.NewGuid():N}.bundle");
+                File.WriteAllBytes(_fontBundlePath, data);
+            }
+            catch (IOException exception)
+            {
+                DeleteFontBundleFile();
+                ModHelper.Console.WriteLine($"Font bundle file unavailable: {exception.Message}", MessageType.Warning);
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                DeleteFontBundleFile();
+                ModHelper.Console.WriteLine($"Font bundle file unavailable: {exception.Message}", MessageType.Warning);
+            }
+        }
+
+        private static void DeleteFontBundleFile()
+        {
+            if (_fontBundlePath == null) return;
+            try
+            {
+                File.Delete(_fontBundlePath);
+            }
+            catch (IOException exception)
+            {
+                Debug.LogWarning($"[OuterWildFixFont] Failed to delete temporary font bundle: {exception.Message}");
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                Debug.LogWarning($"[OuterWildFixFont] Failed to delete temporary font bundle: {exception.Message}");
+            }
+            finally
+            {
+                _fontBundlePath = null;
+            }
+        }
+
         private static Font LoadFileFont(byte[] data, bool validate = true)
         {
-            var bundle = AssetBundle.LoadFromMemory(data);
+            AssetBundle bundle = null;
+            if (_fontBundlePath != null)
+            {
+                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleOpenFile))
+                    bundle = AssetBundle.LoadFromFile(_fontBundlePath);
+                if (!bundle) DeleteFontBundleFile();
+            }
+
+            if (!bundle)
+            {
+                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleOpenMemory))
+                    bundle = AssetBundle.LoadFromMemory(data);
+            }
             if (!bundle) throw new InvalidDataException("Unity rejected the generated font container.");
             Font font = null;
             try
             {
-                font = bundle.LoadAsset<Font>("assets/gamefont.ttf");
+                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleLoadFont))
+                    font = bundle.LoadAsset<Font>("assets/gamefont.ttf");
+
+                using var validation = MeasurePerformance(FontPerformanceDiagnostics.Operation.FontValidation);
                 if (!font || !font.dynamic || !font.HasCharacter('A') || !font.HasCharacter('\u4E2D') ||
                     !font.HasCharacter('\u6587'))
                     throw new InvalidDataException("The embedded TTF did not produce a dynamic font with A, 中 and 文.");
@@ -276,7 +340,8 @@ namespace OuterWildFixFont
             finally
             {
                 // Release the container so a second independent atlas can be loaded.
-                bundle.Unload(false);
+                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleUnload))
+                    bundle.Unload(false);
             }
         }
 

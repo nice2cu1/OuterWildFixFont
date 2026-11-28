@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>MSB3270</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="OWML" Version="2.9.0" />
+    <PackageReference Include="OuterWildsGameLibs" Version="1.1.13.393" />
+    <Compile Include="..\OuterWildFixFont\FontPerformanceDiagnostics.cs" Link="FontPerformanceDiagnostics.cs" />
+    <None Update="manifest.json;default-config.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
