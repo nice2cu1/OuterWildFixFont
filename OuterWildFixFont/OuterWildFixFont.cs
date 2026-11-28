@@ -90,7 +90,7 @@ namespace OuterWildFixFont
         {
             if (!_translateFontDynamic || !IsChinese) return;
 
-            // 瀹氭湡閲嶆柊鍙戠幇瀵硅薄锛屽吋瀹规亽鏄熼檯绌胯秺鍚庣殑椋炶埞鍜?UI 閲嶅缓
+            // 定期重新发现对象，兼容恒星际穿越后的飞船和 UI 重建
             if (Time.unscaledTime >= _nextShipTextSearch)
             {
                 using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.LegacyShipUiScan);
