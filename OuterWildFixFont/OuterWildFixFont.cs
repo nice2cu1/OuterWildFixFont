@@ -1,9 +1,10 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections.Generic;
 using OWML.Common;
 using OWML.ModHelper;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 namespace OuterWildFixFont
@@ -13,20 +14,13 @@ namespace OuterWildFixFont
         private static Font _translateFont;
         private static Font _translateFontDynamic;
         private static byte[] _fontContainer;
+        private static string _fontBundlePath;
         private static int _shipLogFontSize = 20;
         private static readonly Dictionary<Text, ShipLogTextFont> _shipLogTextFonts =
             new Dictionary<Text, ShipLogTextFont>();
         private static readonly HashSet<Text> _shipDisplayTexts = new HashSet<Text>();
         internal static bool IsChinese { get; private set; }
         internal static int ShipLogFontSize => _shipLogFontSize;
-        private static OuterWildFixFont Instance;
-        private float _nextShipTextSearch;
-        private readonly List<Text> _shipTexts = new List<Text>();
-
-        public void Awake()
-        {
-            Instance = this;
-        }
 
         private void Start()
         {
@@ -71,45 +65,43 @@ namespace OuterWildFixFont
                 nameof(InitializeShipConsoleFont));
             ModHelper.HarmonyHelper.AddPostfix<ShipNotificationDisplay>("ExpandPool", typeof(OuterWildFixFont),
                 nameof(InitializeShipConsoleFont));
+
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            if (IsChinese) RefreshShipDisplayFonts();
         }
 
         private void Update()
         {
-            IsChinese = TextTranslation.Get().GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
-            if (!_translateFontDynamic || !IsChinese) return;
+            bool isChinese = TextTranslation.Get().GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
+            bool languageChanged = IsChinese != isChinese;
+            IsChinese = isChinese;
+            if (languageChanged && IsChinese && _translateFontDynamic) RefreshShipDisplayFonts();
+        }
 
-            // 定期重新发现对象，兼容恒星际穿越后的飞船和 UI 重建
-            if (Time.unscaledTime >= _nextShipTextSearch)
+        private void OnDestroy()
+        {
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            DeleteFontBundleFile();
+        }
+
+        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            _shipDisplayTexts.RemoveWhere(text => !text);
+            if (IsChinese) RefreshShipDisplayFonts();
+        }
+
+        private static void RefreshShipDisplayFonts()
+        {
+            foreach (var display in Resources.FindObjectsOfTypeAll<ShipNotificationDisplay>())
             {
-                _nextShipTextSearch = Time.unscaledTime + 1f;
-                _shipTexts.Clear();
-                _shipDisplayTexts.RemoveWhere(text => !text);
-                foreach (var display in Resources.FindObjectsOfTypeAll<ShipNotificationDisplay>())
-                {
-                    if (!display.gameObject.scene.IsValid() || !display.gameObject.scene.isLoaded) continue;
-                    foreach (var text in display.GetComponentsInChildren<Text>(true))
-                        if (!_shipTexts.Contains(text)) _shipTexts.Add(text);
-                }
-                foreach (var scope in Resources.FindObjectsOfTypeAll<SignalscopeUI>())
-                {
-                    if (!scope.gameObject.scene.IsValid() || !scope.gameObject.scene.isLoaded) continue;
-                    if (scope._signalscopeLabel && !_shipTexts.Contains(scope._signalscopeLabel))
-                        _shipTexts.Add(scope._signalscopeLabel);
-                    if (scope._distanceLabel && !_shipTexts.Contains(scope._distanceLabel))
-                        _shipTexts.Add(scope._distanceLabel);
-                }
+                if (display.gameObject.scene.IsValid() && display.gameObject.scene.isLoaded)
+                    InitializeShipConsoleFont(display);
             }
 
-            // 每帧只检查已缓存文本，游戏或其他 MOD 重置字体后再次应用
-            for (int i = _shipTexts.Count - 1; i >= 0; i--)
+            foreach (var scope in Resources.FindObjectsOfTypeAll<SignalscopeUI>())
             {
-                if (!_shipTexts[i]) _shipTexts.RemoveAt(i);
-                else
-                {
-                    var text = _shipTexts[i];
-                    ApplyShipDisplayFont(text);
-
-                }
+                if (scope.gameObject.scene.IsValid() && scope.gameObject.scene.isLoaded)
+                    Activate(scope);
             }
         }
 
@@ -154,9 +146,10 @@ namespace OuterWildFixFont
                     throw new FileNotFoundException("Font file was not found.", path);
 
                 var data = RuntimeFontData.BuildBundle(File.ReadAllBytes(path));
+                _fontContainer = data;
+                PrepareFontBundleFile(data);
                 _translateFont = LoadFileFont(data);
                 _translateFontDynamic = LoadFileFont(data);
-                _fontContainer = data;
                 return true;
             }
             catch (Exception exception)
@@ -164,19 +157,71 @@ namespace OuterWildFixFont
                 if (_translateFont) Destroy(_translateFont);
                 if (_translateFontDynamic) Destroy(_translateFontDynamic);
                 _translateFont = _translateFontDynamic = null;
+                DeleteFontBundleFile();
                 ModHelper.Console.WriteLine($"Failed to load font '{path}': {exception.Message}", MessageType.Error);
                 return false;
             }
         }
 
+        private void PrepareFontBundleFile(byte[] data)
+        {
+            try
+            {
+                _fontBundlePath = Path.Combine(Application.temporaryCachePath, $"OuterWildFixFont-{Guid.NewGuid():N}.bundle");
+                File.WriteAllBytes(_fontBundlePath, data);
+            }
+            catch (IOException exception)
+            {
+                DeleteFontBundleFile();
+                ModHelper.Console.WriteLine($"Font bundle file unavailable: {exception.Message}", MessageType.Warning);
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                DeleteFontBundleFile();
+                ModHelper.Console.WriteLine($"Font bundle file unavailable: {exception.Message}", MessageType.Warning);
+            }
+        }
+
+        private static void DeleteFontBundleFile()
+        {
+            if (_fontBundlePath == null) return;
+            try
+            {
+                File.Delete(_fontBundlePath);
+            }
+            catch (IOException exception)
+            {
+                Debug.LogWarning($"[OuterWildFixFont] Failed to delete temporary font bundle: {exception.Message}");
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                Debug.LogWarning($"[OuterWildFixFont] Failed to delete temporary font bundle: {exception.Message}");
+            }
+            finally
+            {
+                _fontBundlePath = null;
+            }
+        }
+
         private static Font LoadFileFont(byte[] data, bool validate = true)
         {
-            var bundle = AssetBundle.LoadFromMemory(data);
+            AssetBundle bundle = null;
+            if (_fontBundlePath != null)
+            {
+                bundle = AssetBundle.LoadFromFile(_fontBundlePath);
+                if (!bundle) DeleteFontBundleFile();
+            }
+
+            if (!bundle)
+            {
+                bundle = AssetBundle.LoadFromMemory(data);
+            }
             if (!bundle) throw new InvalidDataException("Unity rejected the generated font container.");
             Font font = null;
             try
             {
                 font = bundle.LoadAsset<Font>("assets/gamefont.ttf");
+
                 if (!font || !font.dynamic || !font.HasCharacter('A') || !font.HasCharacter('\u4E2D') ||
                     !font.HasCharacter('\u6587'))
                     throw new InvalidDataException("The embedded TTF did not produce a dynamic font with A, 中 and 文.");
@@ -234,7 +279,10 @@ namespace OuterWildFixFont
                 __result = _translateFont;
         }
 
-        internal static Font CreateShipLogTextFont() => LoadFileFont(_fontContainer, false);
+        internal static Font CreateShipLogTextFont()
+        {
+            return LoadFileFont(_fontContainer, false);
+        }
 
         internal static void RegisterShipLogTextFont(Text text, ShipLogTextFont owner)
         {
