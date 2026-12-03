@@ -15,11 +15,6 @@ namespace OuterWildFixFont
         private static Font _translateFontDynamic;
         private static byte[] _fontContainer;
         private static string _fontBundlePath;
-        private static FontPerformanceDiagnostics _performanceDiagnostics;
-        private bool _useShipUiPerformanceFix = true;
-        private bool _started;
-        private float _nextShipTextSearch;
-        private readonly List<Text> _shipTexts = new List<Text>();
         private static int _shipLogFontSize = 20;
         private static readonly Dictionary<Text, ShipLogTextFont> _shipLogTextFonts =
             new Dictionary<Text, ShipLogTextFont>();
@@ -72,76 +67,31 @@ namespace OuterWildFixFont
                 nameof(InitializeShipConsoleFont));
 
             SceneManager.sceneLoaded += OnSceneLoaded;
-            _started = true;
-            if (_useShipUiPerformanceFix && IsChinese) RefreshShipDisplayFonts();
+            if (IsChinese) RefreshShipDisplayFonts();
         }
 
         private void Update()
         {
-            _performanceDiagnostics?.SampleFrame();
             bool isChinese = TextTranslation.Get().GetLanguage() == TextTranslation.Language.CHINESE_SIMPLE;
             bool languageChanged = IsChinese != isChinese;
             IsChinese = isChinese;
-            if (!_useShipUiPerformanceFix) UpdateLegacyShipDisplayFonts();
-            else if (languageChanged && IsChinese && _translateFontDynamic) RefreshShipDisplayFonts();
-        }
-
-        private void UpdateLegacyShipDisplayFonts()
-        {
-            if (!_translateFontDynamic || !IsChinese) return;
-
-            // 定期重新发现对象，兼容恒星际穿越后的飞船和 UI 重建
-            if (Time.unscaledTime >= _nextShipTextSearch)
-            {
-                using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.LegacyShipUiScan);
-                _nextShipTextSearch = Time.unscaledTime + 1f;
-                _shipTexts.Clear();
-                _shipDisplayTexts.RemoveWhere(text => !text);
-                foreach (var display in Resources.FindObjectsOfTypeAll<ShipNotificationDisplay>())
-                {
-                    if (!display.gameObject.scene.IsValid() || !display.gameObject.scene.isLoaded) continue;
-                    foreach (var text in display.GetComponentsInChildren<Text>(true))
-                        if (!_shipTexts.Contains(text)) _shipTexts.Add(text);
-                }
-                foreach (var scope in Resources.FindObjectsOfTypeAll<SignalscopeUI>())
-                {
-                    if (!scope.gameObject.scene.IsValid() || !scope.gameObject.scene.isLoaded) continue;
-                    if (scope._signalscopeLabel && !_shipTexts.Contains(scope._signalscopeLabel))
-                        _shipTexts.Add(scope._signalscopeLabel);
-                    if (scope._distanceLabel && !_shipTexts.Contains(scope._distanceLabel))
-                        _shipTexts.Add(scope._distanceLabel);
-                }
-            }
-
-            for (int i = _shipTexts.Count - 1; i >= 0; i--)
-            {
-                if (!_shipTexts[i]) _shipTexts.RemoveAt(i);
-                else
-                {
-                    var text = _shipTexts[i];
-                    ApplyShipDisplayFont(text);
-
-                }
-            }
+            if (languageChanged && IsChinese && _translateFontDynamic) RefreshShipDisplayFonts();
         }
 
         private void OnDestroy()
         {
             SceneManager.sceneLoaded -= OnSceneLoaded;
-            SetPerformanceDiagnostics(false);
             DeleteFontBundleFile();
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (!_useShipUiPerformanceFix) return;
             _shipDisplayTexts.RemoveWhere(text => !text);
             if (IsChinese) RefreshShipDisplayFonts();
         }
 
         private static void RefreshShipDisplayFonts()
         {
-            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.ShipUiRefresh);
             foreach (var display in Resources.FindObjectsOfTypeAll<ShipNotificationDisplay>())
             {
                 if (display.gameObject.scene.IsValid() && display.gameObject.scene.isLoaded)
@@ -183,53 +133,11 @@ namespace OuterWildFixFont
 
         public override void Configure(IModConfig config)
         {
-            var previousDiagnostics = _performanceDiagnostics;
-            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.Configure);
-            previousDiagnostics?.RecordConfigure();
             _shipLogFontSize = Mathf.Clamp(config.GetSettingsValue<int>("ShipLogFontSize"), 10, 20);
-            bool useFix = !config.Settings.ContainsKey("ShipUiPerformanceFix") || config.GetSettingsValue<bool>("ShipUiPerformanceFix");
-            bool modeChanged = _useShipUiPerformanceFix != useFix;
-            if (modeChanged)
-            {
-                SetPerformanceDiagnostics(false);
-                _useShipUiPerformanceFix = useFix;
-                _nextShipTextSearch = 0;
-                _shipTexts.Clear();
-            }
-            SetPerformanceDiagnostics(config.GetSettingsValue<bool>("PerformanceDiagnostics"));
-            if (_performanceDiagnostics != previousDiagnostics) _performanceDiagnostics?.RecordConfigure();
-            if (modeChanged && _started && useFix && IsChinese) RefreshShipDisplayFonts();
         }
-
-        private void SetPerformanceDiagnostics(bool enabled)
-        {
-            if (enabled == (_performanceDiagnostics != null)) return;
-            if (enabled)
-            {
-                _performanceDiagnostics = new FontPerformanceDiagnostics(_useShipUiPerformanceFix, message =>
-                    ModHelper.Console.WriteLine($"[FontPerf] {message}", MessageType.Info));
-                Font.textureRebuilt += OnFontTextureRebuilt;
-            }
-            else
-            {
-                Font.textureRebuilt -= OnFontTextureRebuilt;
-                _performanceDiagnostics.Stop();
-                _performanceDiagnostics = null;
-            }
-        }
-
-        private static void OnFontTextureRebuilt(Font font)
-        {
-            if (font == _translateFont || font == _translateFontDynamic)
-                _performanceDiagnostics?.RecordSharedAtlasRebuild();
-        }
-
-        private static FontPerformanceDiagnostics.Scope MeasurePerformance(FontPerformanceDiagnostics.Operation operation) =>
-            _performanceDiagnostics?.Measure(operation) ?? default;
 
         private bool LoadFonts()
         {
-            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.StartupFontLoad);
             var path = Path.Combine(Path.GetDirectoryName(typeof(OuterWildFixFont).Assembly.Location),
                 "Fonts", "GameFont.ttf");
             try
@@ -257,7 +165,6 @@ namespace OuterWildFixFont
 
         private void PrepareFontBundleFile(byte[] data)
         {
-            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleWrite);
             try
             {
                 _fontBundlePath = Path.Combine(Application.temporaryCachePath, $"OuterWildFixFont-{Guid.NewGuid():N}.bundle");
@@ -301,24 +208,20 @@ namespace OuterWildFixFont
             AssetBundle bundle = null;
             if (_fontBundlePath != null)
             {
-                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleOpenFile))
-                    bundle = AssetBundle.LoadFromFile(_fontBundlePath);
+                bundle = AssetBundle.LoadFromFile(_fontBundlePath);
                 if (!bundle) DeleteFontBundleFile();
             }
 
             if (!bundle)
             {
-                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleOpenMemory))
-                    bundle = AssetBundle.LoadFromMemory(data);
+                bundle = AssetBundle.LoadFromMemory(data);
             }
             if (!bundle) throw new InvalidDataException("Unity rejected the generated font container.");
             Font font = null;
             try
             {
-                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleLoadFont))
-                    font = bundle.LoadAsset<Font>("assets/gamefont.ttf");
+                font = bundle.LoadAsset<Font>("assets/gamefont.ttf");
 
-                using var validation = MeasurePerformance(FontPerformanceDiagnostics.Operation.FontValidation);
                 if (!font || !font.dynamic || !font.HasCharacter('A') || !font.HasCharacter('\u4E2D') ||
                     !font.HasCharacter('\u6587'))
                     throw new InvalidDataException("The embedded TTF did not produce a dynamic font with A, 中 and 文.");
@@ -340,8 +243,7 @@ namespace OuterWildFixFont
             finally
             {
                 // Release the container so a second independent atlas can be loaded.
-                using (MeasurePerformance(FontPerformanceDiagnostics.Operation.BundleUnload))
-                    bundle.Unload(false);
+                bundle.Unload(false);
             }
         }
 
@@ -379,7 +281,6 @@ namespace OuterWildFixFont
 
         internal static Font CreateShipLogTextFont()
         {
-            using var timing = MeasurePerformance(FontPerformanceDiagnostics.Operation.ShipLogFontLoad);
             return LoadFileFont(_fontContainer, false);
         }
 
